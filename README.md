@@ -1,86 +1,141 @@
-# Event Photo Finder
+# PhotosFinder
 
-This repository is organized by application component. Start from the folder that matches the work you want to do:
+PhotosFinder is an event photography platform for collecting photos, sharing private event galleries and optionally finding photos by face. Admins manage events and photographer access. Guests browse through an event link or QR code. The Windows camera uploader watches a photographer's transfer folder.
 
-| Folder | What lives there | When you work there |
+## Project status
+
+The source includes the web application, API, database migrations, private face-processing prototype, Cloudinary integration and Windows uploader. Production infrastructure has not been selected or verified here. A real deployment needs the configuration and checks below. Face search is best effort and does not establish identity.
+
+## Architecture
+
+| Component | Technology | Location |
 | --- | --- | --- |
-| [`ui/`](ui/) | React + TypeScript guest gallery and organizer screen | UI, layout, gallery interactions |
-| [`backend/api/`](backend/api/) | ASP.NET Core API, PostgreSQL entities, and local image storage | Events, positions, photo uploads, API changes |
-| [`ai/`](ai/) | Local FastAPI face detector and embedding service | Face search prototype and local model setup |
-| [`infrastructure/`](infrastructure/) | Local PostgreSQL/pgvector Docker Compose setup | Local database and later deployment configuration |
-| [`docs/`](docs/) | Architecture notes and implementation decisions | Project-wide design and roadmap |
+| Website | React 18, TypeScript, Vite, SignalR client | ui/ |
+| API | ASP.NET Core 10, Identity, EF Core, SignalR, SkiaSharp | backend/api/ |
+| Database | PostgreSQL via Npgsql | backend/api/Data/ |
+| Face service | Python, FastAPI, OpenCV YuNet, OpenVINO ArcFace | ai/service/ |
+| Camera uploader | .NET 10 Windows Forms, SkiaSharp | photographer-uploader/ |
+| Local infrastructure | Optional Docker Compose PostgreSQL | infrastructure/ |
+| Handover | Implementation guide and manual test cases | docs/ |
 
-## What to do on your computer
+The browser calls the API. The API owns authorization, metadata, storage access and background work. PostgreSQL stores accounts, events, positions, photo metadata, assignments, settings and event face vectors. Images live in local storage or Cloudinary. The private AI service receives images from the API and returns embeddings. SignalR sends event-scoped gallery updates.
 
-You said PostgreSQL is installed locally. Start its PostgreSQL service, then create a database named `photosfinder` (for example, in pgAdmin). The local connection string belongs in `backend/api/appsettings.Development.json`; that file is ignored by Git. A safe template is in `backend/api/appsettings.Development.example.json`. Keep the password out of the shared `appsettings.json`.
+## User workflows
 
-```powershell
-dotnet run --project backend/api/server.csproj --launch-profile http
-```
+### Admin
+1. Bootstrap the first account privately using the command below, then sign in through Organizer.
+2. Create an event and choose Gallery only or Gallery + face search. Each event has its own public link, positions and settings.
+3. Add positions, invite photographers using one-time links and assign positions.
+4. Upload photos directly or use the Windows uploader. Check upload and face-index progress in the dashboard.
+5. Share the gallery link or QR code. Configure a watermark logo, size, corner and opacity for guest downloads.
+6. Select individual photos or all photos for deletion. Configure automatic retention and inspect retryable storage cleanup issues.
+7. Configure Cloudinary in Photo controls. Credentials are checked before saving. The API secret is encrypted with ASP.NET Data Protection.
 
-Create the first Admin once, in another terminal:
+### Photographer
+1. Accept the one-time invitation and create a password.
+2. Open the Windows uploader, enter the API address and sign in.
+3. Choose an assigned event position and the folder where camera transfer software saves files.
+4. Start monitoring. Successful source files move to Processed; invalid files move to Failed. Temporary network errors are retried.
+5. Check the queue before closing the app. Keep the laptop and network running during uploads.
+
+Admins can also use the uploader for active event positions. Camera tether software must be configured separately. The API-host folder watcher is a local Development tool.
+
+### Guest
+1. Open the event link or scan its QR code on a reachable website.
+2. Browse, filter by position, favorite and download photos.
+3. For an AI-enabled event, consent to face search and provide a query image. Results are ranked within that event. Gallery-only events continue working when AI is down.
+
+## Upload and storage flow
+
+The uploader waits for files to stabilize and compresses oversized upload copies toward 4.8 MB when possible. Originals remain on the laptop after success. Large PNG conversion can lose transparency. The API checks access, image validity and event-level SHA-256 duplicates, generates variants and records metadata. Local thumbnails are 480px and previews up to 1800px. Cloudinary serves transformations for cloud-backed images.
+
+Cloud configuration routes new uploads to Cloudinary. Existing local photos are not migrated automatically. Downloads can be watermarked while stored originals remain unchanged. Deleting a photo removes its face vectors and associated assets. Failed storage cleanup can be retried.
+
+Automatic retention is checked at startup and hourly. The current API accepts 2, 3, 4, 7 or 14 days after the event date. Photos become eligible on the following UTC date after the retention period. Review the event date before enabling deletion.
+
+## Face search
+
+PhotoFaceIndexingService queues event photos for the private FastAPI service. The service detects faces and returns normalized 512-value embeddings. Event embeddings are stored in PostgreSQL. Guest query images and embeddings are transient. Search compares event vectors in memory, which limits scalability. Use a vector index and measure latency before large deployments. Lighting, angle and image quality affect matching.
+
+AI requests require a shared private key. Search requires consent, limits query images to 5 MB and is rate-limited. Keep the AI service private. Review biometric consent, retention and deletion requirements before production.
+
+## Security
+
+ASP.NET Identity uses an HttpOnly cookie, Secure in production and SameSite Lax. Mutating requests require the X-CSRF-TOKEN header and associated cookie. Admin endpoints require the Admin role. Photographer uploads are restricted to assigned positions. Public registration is disabled. Passwords require at least 12 characters with uppercase, lowercase, number and symbol. Upload and face-search routes are rate-limited.
+
+Never commit real passwords, Cloudinary secrets, AI keys, private photos, database dumps or Data Protection keys. Persist and protect the Data Protection key ring in production so cookies and encrypted settings survive restarts.
+
+## Local setup
+
+Install .NET 10 SDK, Node.js with npm, PostgreSQL and optionally Python 3.14 for the AI prototype. Create a PostgreSQL database named photosfinder. Copy backend/api/appsettings.Development.example.json to backend/api/appsettings.Development.json and fill in your local connection string. This private file is ignored by Git.
+
+Run from the repository root in PowerShell. Bootstrap the first Admin once and enter credentials when prompted.
 
 ```powershell
 dotnet run --project backend/api/server.csproj --launch-profile http -- bootstrap-admin
 ```
 
-Enter the Admin email and password when prompted. The password is hidden while typing and is stored as a hash in PostgreSQL. Use a password with at least 12 characters, uppercase and lowercase letters, a number, and a symbol. The command refuses to create a bootstrap Admin if one already exists. Then open Organizer in the browser and sign in. There is no public registration or password-reset flow yet.
+Start the API and leave the terminal open.
 
-In a second PowerShell terminal, start the website:
+```powershell
+dotnet run --project backend/api/server.csproj --launch-profile http
+```
+
+In another terminal from the root:
 
 ```powershell
 Set-Location ui
-npm install
+npm ci
 npm run dev
 ```
 
-Open the local address Vite prints (usually `http://localhost:5173`). The development API seeds an example event using public token `demo` the first time it connects to the database.
+Open http://localhost:5173. Check http://localhost:5180/api/health for API process health. Sign in and load an event to verify database access. The API applies database migrations at startup.
 
-### Camera-folder uploads
+For optional AI setup, follow [ai/README.md](ai/README.md). Match AI_API_KEY to the private Ai:ApiKey setting. Without AI, gallery-only events still work.
 
-The Admin dashboard includes **Automatic camera-folder upload**. Set `CameraIngestion:FolderPath` in `backend/api/appsettings.Development.json` to the folder where your camera software saves transferred photos. If omitted, the API creates `backend/api/camera-inbox`. For example:
+## Build the Windows uploader
 
-```json
-"CameraIngestion": {
-  "FolderPath": "C:\\PhotosFinder\\CameraInbox"
-}
-```
-
-Start the backend and UI, sign in as Admin, select the event and the **Upload to position**, then choose **Start monitoring**. Configure the camera transfer software to copy JPG/PNG files into that folder. The backend waits for each file copy to finish, validates it, checks for event duplicates, generates gallery previews, stores it with the selected event and position, and immediately notifies connected guest galleries. Successful files move into `Processed`; files that cannot be ingested move into `Failed` and the Admin panel explains the latest failure. Face-search data is prepared automatically in the background when the local AI service is running. Temporary AI connection errors are retried up to three times with increasing delays. The Admin **Uploads & Search** panel shows indexing progress and failures; **Retry or prepare photos** queues older or failed photos.
-
-The built-in Admin camera-folder watcher is a Development-only local tool. For production, use the Windows camera uploader in [`photographer-uploader/`](photographer-uploader/): Admins can choose any active event position, while Photographers see only assigned positions. It watches the camera transfer folder, compresses uploads over 4.8 MB before sending, retries temporary server/network failures, and moves successful source files into `Processed`. The camera source remains on that laptop. Keep camera tether software configured to write JPG/PNG images into the selected folder.
-
-Publish the Windows uploader for a photographer laptop with:
+From the repository root on Windows:
 
 ```powershell
 dotnet publish photographer-uploader/PhotographerUploader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
-This creates the self-contained **PhotosFinder Camera Uploader.exe** under `photographer-uploader/bin/Release/net10.0-windows/win-x64/publish/`. Admins can select any active event position; Photographers can select only assigned positions. The production API address must use HTTPS; the uploader permits HTTP only for localhost development. Production hosting still needs its actual domain, PostgreSQL, persistent Data Protection keys, Cloudinary credentials, and frontend CORS origin configured.
+The executable is under photographer-uploader/bin/Release/net10.0-windows/win-x64/publish/. Distribute it through a trusted channel. This portable build is unsigned and does not update itself. Non-local API addresses must use HTTPS. See [uploader setup](photographer-uploader/README.md).
 
-If you prefer a separate disposable database instead of your PostgreSQL install, the optional Compose setup is in `infrastructure/`. From the project root run `docker compose -f infrastructure/docker-compose.yml up -d postgres`, then set the connection string to database `photosfinder`, user `photosfinder`, and the local-only password configured in that Compose file.
+## Technical reference
 
-## Current implementation status
+- [Development guide](docs/DEVELOPMENT.md) covers API routes, data flow and implementation locations.
+- [Workflow test cases](docs/TEST_CASES.md) cover roles, failures, storage, search and deletion. These are expected results until executed.
+- backend/api/Program.cs defines routes, authorization, CSRF and startup.
+- backend/api/Data/Migrations/ contains schema history.
+- backend/api/Services/ contains indexing, retention, cloud settings, ingestion and cleanup.
+- backend/api/Storage/ handles local/cloud storage and image processing.
+- ui/src/App.tsx contains application flows. photographer-uploader/UploaderForm.cs contains desktop monitoring and retry logic.
 
-- The UI can load event and photo data from the API and supports position filters, favorites, full-screen viewing, and downloads.
-- Admins can create events and switch between their galleries. Each event gets a random public token, a default `General` position, and separate photos, guest links, face-search records, and retention settings.
-- The organizer can create events, switch between their galleries, edit event details, add positions, and upload JPG/JPEG/PNG originals.
-- The API stores event, position, and photo metadata in PostgreSQL, detects event-level duplicates by SHA-256, and saves originals plus generated thumbnail/preview images through a local storage adapter.
-- Gallery cards use 480px JPEG thumbnails; the viewer uses up-to-1800px JPEG previews. Original files remain available for download.
-- EF Core migrations are enabled. The first migration safely baselines the existing development schema so current PostgreSQL data is preserved.
-- ASP.NET Core Identity stores Admin and Photographer roles. Organizer sign-in uses an HttpOnly cookie and antiforgery tokens; production cookies require HTTPS.
-- Public sign-up is disabled. The first Admin is created with the private `bootstrap-admin` command. Admins can create one-time Photographer invitation links and assign accounts to event positions. Photographers can upload only to their assigned positions; event edits and position creation remain Admin-only.
-- Event edits and position creation require Admin access. Authenticated photo uploads are enabled in production; Admins can upload anywhere and Photographers only to assigned event positions. Upload requests are rate-limited.
-- Local face search uses a private FastAPI/OpenVINO CPU service. Start it using [`ai/README.md`](ai/README.md). Uploaded photos remain available in guest galleries while face-search data is generated in the background. Deleting a photo cascades to its face-search data.
-- Each event chooses **Gallery only** or **Gallery + face search** when created. Gallery-only uploads and displays photos without calling AI. Admins can change this in Organizer → Event management; turning face search off deletes that event's saved face vectors while keeping its photos, and turning it back on queues existing photos for preparation. The database migration preserves face search for events that already existed.
-- Admins can upload or replace an event watermark logo and configure its size, position, and opacity. The watermark is applied to guest downloads; stored originals remain unchanged.
-- The guest gallery subscribes to event-scoped SignalR updates and adds newly uploaded photos without a page refresh. If a guest already has a face-search filter active, the page explains that new uploads may need Admin indexing and asks the guest to search again; guest selfies and query embeddings are not retained for automatic live re-matching.
-- Admins can copy the guest gallery link or generate and download a QR code. The QR code is generated locally in the browser; a localhost link is only reachable from that computer, so guest sharing requires hosting the app on a network or public address.
-- Admins can delete selected photos or select and delete every photo in an event. Deletion first hides the photo and removes its face-search data; if file cleanup fails, Admin sees a retryable deletion status and can retry. Uploads clean up partially saved image files when a storage step fails. Admins can also enable daily automatic deletion with a 20, 40, or 60-day retention period; automatic deletion is off by default.
-- The built-in API-host camera-folder watcher remains Development-only. Production camera ingestion uses the separately published photographer laptop uploader.
-- Admins can configure Cloudinary in Photo controls. The API verifies credentials before saving them, encrypts the API secret at rest, and routes new photo originals to Cloudinary. Existing local photos remain on local storage; migration is not implemented.
-- Cloudinary-backed thumbnails and previews use Cloudinary transformations. Admin deletion and automatic retention cleanup remove the Cloudinary original; metadata and face-search embeddings remain in PostgreSQL until the photo is deleted.
-- Cloudinary integration is available in the app. Production deployment, durable Data Protection keys, local-photo migration, and end-to-end verification with the owner's Cloudinary account remain before real-event use.
-- Local face search is a prototype; production face-search capacity and hosting remain to be implemented.
+Build checks from the root:
 
-The image processor currently has the Windows native runtime for local development. Add the matching SkiaSharp native runtime package before deploying the API to Linux.
+```powershell
+dotnet build backend/api/server.csproj
+dotnet build photographer-uploader/PhotographerUploader.csproj
+Set-Location ui
+npm run build
+```
+
+## Production deployment plan
+
+1. Choose hosting for the website, API, PostgreSQL and optional private AI service. Keep database and AI endpoints private where possible.
+2. Configure public HTTPS domains. Set Frontend:BaseUrl and Frontend:AllowedOrigins to the exact website origin. Build the UI with VITE_API_BASE_URL set to the public API address. Prefer same-site domains for cookie compatibility.
+3. Set ConnectionStrings:PhotosFinder through the host's secret store. Apply and verify migrations against a backed-up database. Configure backups and restore testing.
+4. Persist a protected ASP.NET Data Protection key ring across restarts and replicas. Configure Cloudinary in Admin using a dedicated account. Plan durable local storage if cloud is not configured.
+5. Install the matching SkiaSharp native runtime for Linux deployments. Configure AI:BaseUrl and AI:ApiKey privately and set AI_API_KEY on the AI service. Measure CPU, memory, indexing time and search latency.
+6. Bootstrap the first Admin privately. Invite photographers and publish the Windows uploader. Set up monitoring, logs with sensitive-data redaction, alerts and cleanup retries.
+7. Run end-to-end tests with real authorized cloud credentials and test photos. Verify uploads, duplicate handling, permissions, gallery updates, watermark downloads, retention and deletion. Review privacy policies and expected storage, transfer and AI costs.
+
+Production hosting, domains, cloud account, traffic targets, backup policy and AI capacity still need decisions. No production deployment or live cloud test is implied by this README.
+
+## Source control
+
+Keep local settings, environment files, media, build outputs, models and key rings out of Git. Use example configuration files for shared templates. Before pushing, inspect git status and git diff --cached. Never force push over shared work without reviewing it.
+
+Repository workflow and environment-specific setup are also described in the development guide.
